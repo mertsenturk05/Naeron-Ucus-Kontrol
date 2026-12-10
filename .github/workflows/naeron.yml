@@ -1,1 +1,83 @@
+name: Naeron Uçuş Kontrol
 
+on:
+  schedule:
+    # Saatler UTC'dir (Türkiye = UTC+3).
+    # 06:00-23:59 TR arası her 10 dakikada bir:
+    - cron: "*/10 3-20 * * *"
+    # Gece 00:00-05:59 TR arası saat başı:
+    - cron: "5 21-23,0-2 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "normal / final / test"
+        default: "test"
+
+concurrency:
+  group: naeron
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Europe/Istanbul
+      MODE: ${{ github.event.inputs.mode || 'normal' }}
+      NAERON_USERNAME: ${{ secrets.NAERON_USERNAME }}
+      NAERON_PASSWORD: ${{ secrets.NAERON_PASSWORD }}
+      NAERON_USER_ID: ${{ secrets.NAERON_USER_ID }}
+      NAERON_SGROUPS: ${{ secrets.NAERON_SGROUPS }}
+      NAERON_SCHOOL_ID: ${{ secrets.NAERON_SCHOOL_ID }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Durum ve oturumu geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: .naeron
+          key: naeron-state-${{ github.run_id }}
+          restore-keys: naeron-state-
+
+      - name: Kur
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Kontrol et
+        run: node naeron.mjs
+
+      - name: Oturum önbelleğini küçült
+        if: always()
+        run: rm -rf .naeron/profile/Default/Cache ".naeron/profile/Default/Code Cache" .naeron/profile/Default/GPUCache || true
+
+      - name: Durum ve oturumu kaydet
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .naeron
+          key: naeron-state-${{ github.run_id }}
+
+      # Herkese açık depolarda GitHub, 60 gün değişiklik olmazsa zamanlamayı kapatır.
+      # Ayda bir küçük bir dosya güncellenerek bu önlenir.
+      - name: Ayda bir canlı tut
+        if: always()
+        run: |
+          M=$(date +%Y-%m)
+          if [ "$(cat .keepalive 2>/dev/null)" != "$M" ]; then
+            echo "$M" > .keepalive
+            git config user.name "naeron-bot"
+            git config user.email "naeron-bot@users.noreply.github.com"
+            git add .keepalive
+            git commit -m "keepalive $M"
+            git push
+          fi
