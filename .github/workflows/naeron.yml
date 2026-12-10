@@ -54,7 +54,24 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Kontrol et
+        id: kontrol
         run: node naeron.mjs
+
+      # Kurulum vb. aşamada hata olursa (script'in kendisi çalışamadan) Telegram'a
+      # bildir. Script'in kendi hataları zaten script tarafından bildiriliyor.
+      # Aynı gün içinde en fazla bir kez gönderir.
+      - name: Kurulum hatasını bildir
+        if: failure() && steps.kontrol.outcome != 'failure'
+        run: |
+          mkdir -p .naeron
+          D=$(date +%F)
+          if [ "$(cat .naeron/setup_error 2>/dev/null)" != "$D" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=⚠️ Naeron sunucu kurulum hatası
+          Kontrol bu sefer çalışamadı. Ayrıntı: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null
+            echo "$D" > .naeron/setup_error
+          fi
 
       - name: Oturum önbelleğini küçült
         if: always()
