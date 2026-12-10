@@ -148,33 +148,91 @@ async function callFlights(page, payload) {
   }, { endpoint: FLIGHTS_ENDPOINT, payload });
 }
 
-async function login(page) {
-  log("Naeron oturumu yok, giriş yapılıyor...");
-  const result = await page.evaluate(async ({ username, password, schoolID }) => {
+async function loginViaRuntime(page) {
+  return page.evaluate(async ({ username, password, schoolID }) => {
     try {
       const r = await window.NaeronRuntime.login({
         username, password,
         schoolID, school: schoolID, schoolCode: "afa", domain: "afa.naeron.com",
+        userType: "student", type: "student", accountType: "student", loginType: "student",
         remember: true, rememberMe: true
       });
       return { ok: true, keys: r && typeof r === "object" ? Object.keys(r) : typeof r };
     } catch (e) {
-      // Teşhis için giriş kodunun ilk kısmı (şifre/token içermez)
       let src = "";
       try {
         const a = window.NaeronRuntime.client.auth;
-        src = Function.prototype.toString.call(a._performLogin).slice(0, 1500);
+        src = Function.prototype.toString.call(a._performLogin).slice(0, 2500);
       } catch (_) {}
       return { ok: false, code: e && e.code, error: String(e && e.message ? e.message : e), src };
     }
   }, { username: CFG.username, password: CFG.password, schoolID: CFG.schoolID });
+}
 
-  if (!result.ok) {
-    if (result.src) console.log("TEŞHİS _performLogin:\n" + result.src);
-    throw new Error(`Naeron girişi başarısız (${result.code || "-"}): ${result.error}`);
+// Giriş ekranını elle doldurur gibi: Okul → AFA, Öğrenci, kullanıcı adı, şifre, Giriş yap
+async function loginViaForm(page) {
+  log("Giriş formu dolduruluyor...");
+  const pw = page.locator('input[type="password"]').first();
+  await pw.waitFor({ state: "visible", timeout: 30000 });
+
+  // Okul seçimi (yerel <select> ise)
+  const selects = page.locator("select");
+  for (let i = 0; i < await selects.count(); i++) {
+    const sel = selects.nth(i);
+    const value = await sel.evaluate(el => {
+      const o = Array.from(el.options).find(o => /afa|atlantic/i.test(o.textContent || ""));
+      return o ? o.value : null;
+    });
+    if (value != null) { await sel.selectOption(value); log("Okul seçildi."); break; }
   }
-  log("Naeron girişi başarılı.");
-  await page.reload({ waitUntil: "domcontentloaded" });
+
+  // Öğrenci sekmesi
+  const tab = page.getByText("Öğrenci", { exact: true }).first();
+  if (await tab.count()) { await tab.click().catch(() => {}); }
+
+  // Kullanıcı adı: Şifre alanından önceki görünür metin alanı
+  let user = page.getByLabel("Kullanıcı Adı");
+  if (!(await user.count())) {
+    user = page.locator('input:not([type="password"]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"])').filter({ visible: true }).last();
+  }
+  await user.first().fill(CFG.username);
+  await pw.fill(CFG.password);
+
+  await page.getByRole("button", { name: /giriş yap/i }).first().click();
+
+  // Giriş tamamlanınca oturum açılır
+  await page.waitForFunction(async () => {
+    try {
+      const a = window.NaeronRuntime && window.NaeronRuntime.client && window.NaeronRuntime.client.auth;
+      return !!(a && await a.isAuthenticated());
+    } catch (_) { return false; }
+  }, null, { timeout: 45000, polling: 1000 }).catch(() => {});
+
+  // Ekranda hata mesajı var mı?
+  const err = await page.locator('[role="alert"], .error, .alert, .toast').allInnerTexts().catch(() => []);
+  if (err.length) log("Giriş ekranı mesajı: " + err.join(" | ").slice(0, 200));
+}
+
+async function login(page) {
+  log("Naeron oturumu yok, giriş yapılıyor...");
+  const r = await loginViaRuntime(page);
+  if (r.ok) {
+    log("Naeron girişi başarılı (doğrudan).");
+  } else {
+    log(`Doğrudan giriş olmadı (${r.code || "-"}): ${r.error}`);
+    if (r.src) console.log("TEŞHİS _performLogin:\n" + r.src);
+    await page.goto(WEB, { waitUntil: "domcontentloaded", timeout: 60000 });
+    try {
+      await loginViaForm(page);
+    } catch (e) {
+      const inputs = await page.locator("input, select, button").evaluateAll(els =>
+        els.map(e => `${e.tagName.toLowerCase()}[type=${e.type || ""}][name=${e.name || ""}][id=${e.id || ""}] ${(e.innerText || e.placeholder || "").slice(0, 30)}`)
+      ).catch(() => []);
+      console.log("TEŞHİS form alanları:\n" + inputs.join("\n"));
+      throw new Error("Giriş formu doldurulamadı: " + String(e.message || e).slice(0, 200));
+    }
+  }
+  await page.goto(WEB, { waitUntil: "domcontentloaded", timeout: 60000 });
   await waitRuntime(page);
 }
 
