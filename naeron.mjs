@@ -29,7 +29,7 @@ const CFG = {
   chatID: env("TELEGRAM_CHAT_ID")
 };
 const MODE = (process.env.MODE || "normal").trim().toLowerCase();
-const IS_SCHEDULED = process.env.GITHUB_EVENT_NAME === "schedule";
+const IS_SCHEDULED = process.env.GITHUB_EVENT_NAME === "schedule" || (process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && MODE === "normal");
 
 // LOG — herkese açık depoda isim/uçuş detayı yazılmaz, sadece sayılar
 const log = m => console.log(`[${new Date().toLocaleTimeString("tr-TR")}] ${m}`);
